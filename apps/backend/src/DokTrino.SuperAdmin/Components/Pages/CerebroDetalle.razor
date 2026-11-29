@@ -88,8 +88,12 @@ else
             <div class="cbv-grafo-barra">
                 <div class="cbv-buscar">
                     <span class="cbv-buscar-ic" aria-hidden="true">&#128269;</span>
-                    <input class="cb-in" placeholder="Buscar nota en el grafo..." @bind="_buscarGrafo" @bind:event="oninput"
-                           @onkeydown="TeclaBuscarGrafo" @onfocus="() => _sugOcultas = false" />
+                    <input class="cb-in" placeholder="Buscar en las notas (titulo o contenido)..." @bind="_buscarGrafo" @bind:event="oninput"
+                           @bind:after="ProgramarFiltro" @onkeydown="TeclaBuscarGrafo" @onfocus="() => _sugOcultas = false" />
+                    @if (!string.IsNullOrEmpty(_buscarGrafo))
+                    {
+                        <button type="button" class="cbv-buscar-x" title="Quitar el filtro" @onclick="LimpiarFiltro">&#10005;</button>
+                    }
                     @if (Sugerencias.Count > 0)
                     {
                         <div class="cbv-sug">
@@ -98,7 +102,7 @@ else
                                 <div class="cbv-sug-i">
                                     <button type="button" class="cbv-sug-t" title="Ubicar en el grafo" @onclick="() => EnfocarNodo(n)">
                                         <span class="cbv-sug-n">@n.Titulo</span>
-                                        <span class="cbv-sug-g">@(n.Fantasma ? "sin crear" : n.Grupo ?? "raiz") &middot; @n.Grado conex.</span>
+                                        <span class="cbv-sug-g">@(_enTitulo.Contains(n.Id) ? "en el titulo" : "en el contenido") &middot; @(n.Fantasma ? "sin crear" : n.Grupo ?? "raiz") &middot; @n.Grado conex.</span>
                                     </button>
                                     <button type="button" class="cbv-sug-a" title="Abrir la nota" @onclick="() => AbrirNodoGrafo(n.Id, n.Fantasma)">Abrir</button>
                                 </div>
@@ -107,7 +111,17 @@ else
                     }
                 </div>
                 <button class="trx-btn ghost mini" @onclick="EncuadrarGrafo" title="Volver a ver todo el grafo">Ver todo</button>
-                <span class="cbv-grafo-res">@_grafoResumen</span>
+                @if (_filtroResumen is not null)
+                {
+                    <span class="cbv-filtro">
+                        <span class="cbv-filtro-c"></span>@_filtroResumen.Value.Coinciden coinciden
+                        <span class="cbv-filtro-r"></span>@_filtroResumen.Value.Relacionadas relacionadas
+                    </span>
+                }
+                else
+                {
+                    <span class="cbv-grafo-res">@_grafoResumen</span>
+                }
                 <span class="cbv-grafo-ayuda">Rueda: zoom &middot; arrastra el fondo para mover &middot; cursor sobre un nodo: conexiones &middot; clic: abre la nota</span>
             </div>
             <div id="@GrafoId" class="cbv-grafo"></div>
@@ -365,7 +379,13 @@ else
     .cbv-grafo-barra { align-items:center; }
     .cbv-buscar { position:relative; flex:0 1 340px; min-width:220px; display:flex; align-items:center; }
     .cbv-buscar-ic { position:absolute; left:10px; font-size:12px; opacity:.55; pointer-events:none; }
-    .cbv-buscar .cb-in { padding-left:30px; margin:0; height:32px; }
+    .cbv-buscar .cb-in { padding-left:30px; padding-right:28px; margin:0; height:32px; }
+    .cbv-buscar-x { position:absolute; right:6px; border:0; background:transparent; color:#8a93ad; font-size:12px; cursor:pointer; border-radius:6px; padding:2px 6px; }
+    .cbv-buscar-x:hover { background:#eef1f7; color:#1f2433; }
+    .cbv-filtro { display:inline-flex; align-items:center; gap:6px; font-weight:700; color:#3a4158; }
+    .cbv-filtro-c, .cbv-filtro-r { width:11px; height:11px; border-radius:50%; display:inline-block; margin-left:4px; }
+    .cbv-filtro-c { background:#f6cf7e; border:1.5px solid #d9a23c; }
+    .cbv-filtro-r { background:#7fbdf0; border:1.5px solid #3f97df; }
     .cbv-sug { position:absolute; top:calc(100% + 4px); left:0; right:0; z-index:20; background:#fff; border:1px solid #e6e9f2;
                border-radius:10px; box-shadow:0 10px 28px rgba(20,30,60,.16); padding:4px; max-height:320px; overflow:auto; }
     .cbv-sug-i { display:flex; align-items:center; gap:4px; border-radius:7px; }
@@ -377,7 +397,9 @@ else
     .cbv-sug-a { flex-shrink:0; border:1px solid #dfe4ef; background:#fff; color:var(--primary); border-radius:7px; font-size:11px;
                  font-weight:700; padding:3px 9px; margin-right:4px; cursor:pointer; }
     .cbv-sug-a:hover { border-color:var(--primary); }
-    .cbv-grafo { flex:1; min-height:300px; }
+    .cbv-grafo { flex:1; min-height:300px; border-radius:0 0 12px 12px;
+                 background:radial-gradient(ellipse at 50% 42%, #ffffff 0%, #f7f9fd 55%, #eef2f9 100%); }
+    .cbv-grafo-wrap { overflow:hidden; }
 </style>
 
 @code {
@@ -601,28 +623,101 @@ else
         Nav.NavigateTo(MarkdownCerebro.UrlNota(_cerebro.Slug, titulo));
     }
 
-    // Buscador del grafo.
+    // Buscador del grafo: filtra por titulo O contenido (sin tildes ni plurales). El texto de las
+    // notas se carga normalizado la primera vez que se busca y se reutiliza mientras el grafo vive.
     private string _buscarGrafo = "";
     private bool _sugOcultas;
+    private IReadOnlyList<TextoBusquedaDto>? _textos;
+    private List<string> _coinciden = new();
+    private HashSet<string> _enTitulo = new(StringComparer.Ordinal);
+    private (int Coinciden, int Relacionadas)? _filtroResumen;
+    private CancellationTokenSource? _filtroCts;
+
+    private sealed record ResultadoFiltro(int Coinciden, int Relacionadas);
 
     private List<NodoGrafoDto> Sugerencias
     {
         get
         {
-            if (_grafo is null || _sugOcultas || string.IsNullOrWhiteSpace(_buscarGrafo)) { return new(); }
-            var terminos = CerebroToolset.Normalizar(_buscarGrafo).Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            return _grafo.Nodos
-                .Select(n => new { n, t = CerebroToolset.Normalizar(n.Titulo) })
-                .Where(x => terminos.All(t => x.t.Contains(t, StringComparison.Ordinal)))
-                .OrderByDescending(x => x.t.StartsWith(terminos[0], StringComparison.Ordinal))
-                .ThenByDescending(x => x.n.Grado).ThenBy(x => x.n.Titulo)
-                .Take(8).Select(x => x.n).ToList();
+            if (_grafo is null || _sugOcultas || _coinciden.Count == 0) { return new(); }
+            var porId = _grafo.Nodos.ToDictionary(n => n.Id, StringComparer.Ordinal);
+            return _coinciden.Where(porId.ContainsKey).Select(id => porId[id])
+                .OrderByDescending(n => _enTitulo.Contains(n.Id))
+                .ThenByDescending(n => n.Grado).ThenBy(n => n.Titulo)
+                .Take(8).ToList();
         }
+    }
+
+    private static List<string> TerminosFiltro(string texto)
+    {
+        var t = CerebroToolset.Terminos(texto);
+        if (t.Count == 0)
+        {
+            var crudo = CerebroToolset.Normalizar(texto).Trim();
+            if (crudo.Length >= 2) { t.Add(crudo); }
+        }
+        return t;
+    }
+
+    // Espera a que el usuario deje de escribir (250 ms) antes de filtrar.
+    private async Task ProgramarFiltro()
+    {
+        _sugOcultas = false;
+        _filtroCts?.Cancel();
+        var cts = _filtroCts = new CancellationTokenSource();
+        try { await Task.Delay(250, cts.Token); }
+        catch (TaskCanceledException) { return; }
+        await AplicarFiltro();
+    }
+
+    private async Task AplicarFiltro()
+    {
+        if (_cerebro is null || _grafo is null) { return; }
+        var terminos = TerminosFiltro(_buscarGrafo);
+        if (terminos.Count == 0) { await LimpiarFiltro(); return; }
+        _textos ??= await Svc.TextosBusquedaAsync(_cerebro.Id);
+
+        var enTitulo = new HashSet<string>(StringComparer.Ordinal);
+        var coinciden = new List<string>();
+        foreach (var t in _textos)
+        {
+            var titulo = terminos.All(x => t.Titulo.Contains(x, StringComparison.Ordinal));
+            if (titulo || terminos.All(x => t.Titulo.Contains(x, StringComparison.Ordinal) || t.Texto.Contains(x, StringComparison.Ordinal)))
+            {
+                coinciden.Add(t.Clave);
+                if (titulo) { enTitulo.Add(t.Clave); }
+            }
+        }
+        // Notas aun no creadas (fantasma): solo por titulo.
+        foreach (var n in _grafo.Nodos.Where(n => n.Fantasma))
+        {
+            var titulo = CerebroToolset.Normalizar(n.Titulo);
+            if (terminos.All(x => titulo.Contains(x, StringComparison.Ordinal))) { coinciden.Add(n.Id); enTitulo.Add(n.Id); }
+        }
+        _coinciden = coinciden;
+        _enTitulo = enTitulo;
+        try
+        {
+            var r = await JS.InvokeAsync<ResultadoFiltro>("cerebroGrafo.filtrar", GrafoId, coinciden);
+            _filtroResumen = (r.Coinciden, r.Relacionadas);
+        }
+        catch (JSException) { }
+        StateHasChanged();
+    }
+
+    private async Task LimpiarFiltro()
+    {
+        _filtroCts?.Cancel();
+        _buscarGrafo = "";
+        _coinciden = new();
+        _enTitulo = new(StringComparer.Ordinal);
+        _filtroResumen = null;
+        try { await JS.InvokeAsync<ResultadoFiltro>("cerebroGrafo.filtrar", GrafoId, Array.Empty<string>()); }
+        catch (JSException) { }
     }
 
     private async Task EnfocarNodo(NodoGrafoDto n)
     {
-        _buscarGrafo = n.Titulo;
         _sugOcultas = true;
         try { await JS.InvokeAsync<bool>("cerebroGrafo.enfocar", GrafoId, n.Id); }
         catch (JSException) { }
@@ -632,11 +727,12 @@ else
     {
         if (e.Key == "Enter")
         {
+            _filtroCts?.Cancel();
+            await AplicarFiltro();
             var primero = Sugerencias.FirstOrDefault();
             if (primero is not null) { await EnfocarNodo(primero); }
         }
-        else if (e.Key == "Escape") { _buscarGrafo = ""; await EncuadrarGrafo(); }
-        else { _sugOcultas = false; }
+        else if (e.Key == "Escape") { await LimpiarFiltro(); }
     }
 
     private async Task EncuadrarGrafo()
@@ -665,6 +761,11 @@ else
 
     private async Task LiberarGrafo()
     {
+        _filtroCts?.Cancel();
+        _buscarGrafo = "";
+        _coinciden = new();
+        _filtroResumen = null;
+        _textos = null;
         try { await JS.InvokeVoidAsync("cerebroGrafo.liberar", GrafoId); }
         catch (JSDisconnectedException) { }
         catch (JSException) { }

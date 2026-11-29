@@ -31,6 +31,9 @@ public sealed record AristaGrafoDto(string Origen, string Destino);
 
 public sealed record GrafoCerebroDto(IReadOnlyList<NodoGrafoDto> Nodos, IReadOnlyList<AristaGrafoDto> Aristas);
 
+/// <summary>Texto de una nota listo para buscar (minusculas, sin tildes ni adjuntos): Clave = id del nodo.</summary>
+public sealed record TextoBusquedaDto(string Clave, string Titulo, string Texto);
+
 /// <summary>Cerebro con el indice de sus notas activas.</summary>
 public sealed record CerebroDetalleDto(
     Guid Id, string Slug, string Nombre, string? Descripcion,
@@ -84,6 +87,9 @@ public interface ICerebroService
 
     /// <summary>Grafo de notas del cerebro (vista tipo Obsidian): nodos = notas, aristas = [[enlaces]].</summary>
     Task<GrafoCerebroDto> GrafoAsync(Guid cerebroId, CancellationToken ct = default);
+
+    /// <summary>Titulo y contenido normalizados de cada nota activa (para el buscador del grafo).</summary>
+    Task<IReadOnlyList<TextoBusquedaDto>> TextosBusquedaAsync(Guid cerebroId, CancellationToken ct = default);
     /// <summary>
     /// Crea o edita una nota. carpeta: null = conservar la actual (o raiz si es nueva); "" = raiz;
     /// "a/b" = esa carpeta (se normaliza).
@@ -601,6 +607,17 @@ public sealed partial class CerebroService : ICerebroService
             .Concat(fantasmas.Select(f => new NodoGrafoDto(f.Key, f.Value, grado.GetValueOrDefault(f.Key), true)))
             .ToList();
         return new GrafoCerebroDto(nodos, aristas.Select(a => new AristaGrafoDto(a.Item1, a.Item2)).ToList());
+    }
+
+    public async Task<IReadOnlyList<TextoBusquedaDto>> TextosBusquedaAsync(Guid cerebroId, CancellationToken ct = default)
+    {
+        var notas = await _db.NotasCerebro.AsNoTracking()
+            .Where(x => x.CerebroId == cerebroId && !x.Archivada)
+            .Select(x => new { x.TituloClave, x.Titulo, x.Contenido })
+            .ToListAsync(ct);
+        return notas.Select(n => new TextoBusquedaDto(n.TituloClave,
+                CerebroToolset.Normalizar(n.Titulo), CerebroToolset.Normalizar(CerebroToolset.SinAdjuntos(n.Contenido))))
+            .ToList();
     }
 
     private async Task<NotaCerebroDto> ANotaDtoAsync(NotaCerebro n, CancellationToken ct)
