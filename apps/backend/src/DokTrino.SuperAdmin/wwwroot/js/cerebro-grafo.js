@@ -2,13 +2,11 @@
 // ECharts (~1 MB) se carga bajo demanda la primera vez que se abre un grafo.
 // Nodos = notas (los "fantasma" son enlaces a notas que aun no existen); aristas = [[enlaces]].
 // Clic en un nodo -> dotnet.invokeMethodAsync('AbrirNodoGrafo', id, fantasma).
-// El layout de fuerzas se calcula UNA vez y luego los nodos quedan fijos (layout 'none'):
-// no se mueven bajo el puntero, asi el clic y el hover son precisos.
+// Fisica de fuerzas animada estilo Obsidian: los nodos flotan hasta acomodarse y se pueden
+// arrastrar (los vecinos los siguen). Las notas se dibujan como esferas con sombra.
 // filtrar() deja el grafo en modo busqueda: coincidencias en un color, sus vecinas en otro y el
-// resto atras, apagado y sin reaccionar al puntero. enfocar() centra un nodo.
-// Sensacion 3D: los nodos son esferas (gradiente radial + sombra) y el lienzo se inclina en
-// perspectiva siguiendo al cursor; la inclinacion se detiene mientras el cursor esta sobre
-// un nodo, para que nada se mueva justo cuando se va a hacer clic.
+// resto atras, apagado y sin reaccionar al puntero; mientras hay filtro los nodos quedan quietos.
+// enfocar() centra un nodo.
 (function () {
     var cargando = null;
     var charts = new Map();
@@ -58,31 +56,6 @@
         }, extra || {});
     }
 
-    // Inclinacion 3D del lienzo segun el cursor (suave, se pausa sobre un nodo).
-    function activarTilt(chart, el) {
-        if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) { return; }
-        var padre = el.parentElement;
-        if (padre) { padre.style.perspective = '1400px'; padre.style.perspectiveOrigin = '50% 50%'; }
-        el.style.transformStyle = 'preserve-3d';
-        el.style.transition = 'transform .35s cubic-bezier(.2,.7,.3,1)';
-        el.style.willChange = 'transform';
-        var MAX_X = 6, MAX_Y = 8; // grados
-        function mover(e) {
-            if (chart.__sobreNodo) { return; }
-            var r = el.getBoundingClientRect();
-            var nx = ((e.clientX - r.left) / r.width) * 2 - 1;
-            var ny = ((e.clientY - r.top) / r.height) * 2 - 1;
-            nx = Math.max(-1, Math.min(1, nx)); ny = Math.max(-1, Math.min(1, ny));
-            el.style.transform = 'rotateX(' + (-ny * MAX_X).toFixed(2) + 'deg) rotateY(' + (nx * MAX_Y).toFixed(2) + 'deg) scale(0.985)';
-        }
-        function salir() { el.style.transform = 'none'; }
-        el.addEventListener('mousemove', mover);
-        el.addEventListener('mouseleave', salir);
-        chart.__tilt = { mover: mover, salir: salir };
-        chart.on('mouseover', function (p) { if (p.dataType === 'node') { chart.__sobreNodo = true; } });
-        chart.on('mouseout', function (p) { if (p.dataType === 'node') { chart.__sobreNodo = false; } });
-    }
-
     function escapar(t) {
         return (t || '').replace(/[<>&]/g, function (c) { return { '<': '&lt;', '>': '&gt;', '&': '&amp;' }[c]; });
     }
@@ -105,7 +78,6 @@
                 var ro = new ResizeObserver(function () { chart.resize(); });
                 ro.observe(el);
                 chart.__ro = ro;
-                activarTilt(chart, el);
             }
             var primario = colorPrimario();
             var foco = opts.foco || null;
@@ -146,7 +118,7 @@
                     type: 'graph',
                     layout: 'force',
                     roam: true,
-                    draggable: false,
+                    draggable: true,
                     cursor: 'pointer',
                     nodeScaleRatio: 0.35,
                     scaleLimit: { min: 0.15, max: 8 },
@@ -156,8 +128,8 @@
                         repulsion: muchos ? 120 : 180,
                         edgeLength: muchos ? [40, 110] : [60, 140],
                         gravity: muchos ? 0.1 : 0.08,
-                        friction: 0.15,
-                        layoutAnimation: false
+                        friction: 0.25,
+                        layoutAnimation: true
                     },
                     label: { position: 'right', fontSize: 11, color: '#5c6378' },
                     lineStyle: { color: COLOR_LINEA, width: 1, opacity: muchos ? 0.45 : 0.85, curveness: 0.05 },
@@ -165,7 +137,8 @@
                     blur: { itemStyle: { opacity: 0.12 }, lineStyle: { opacity: 0.04 }, label: { show: false } }
                 }]
             }, true);
-            congelar(chart, nodos, aristas);
+            chart.__base = nodos;
+            chart.__aristas = aristas;
             chart.__ids = nodos.map(function (n) { return n.id; });
             chart.__primario = primario;
             chart.__marcado = -1;
@@ -186,27 +159,16 @@
         });
     }
 
-    // Lee las posiciones que calculo el layout de fuerzas y las fija (layout 'none').
-    function congelar(chart, nodos, aristas) {
-        chart.__fijos = nodos;
-        chart.__aristas = aristas;
-        if (!nodos.length) { return; }
-        try {
-            var data = chart.getModel().getSeriesByIndex(0).getData();
-            var fijos = nodos.map(function (n, i) {
-                var l = data.getItemLayout(i);
-                if (!l || isNaN(l[0]) || isNaN(l[1])) { throw new Error('sin layout'); }
-                var copia = Object.assign({}, n);
-                copia.x = l[0];
-                copia.y = l[1];
-                return copia;
-            });
-            chart.setOption({ series: [{ layout: 'none', data: fijos }] });
-            chart.__fijos = fijos;
-            var caja = cajaDe(fijos);
-            chart.__caja = caja;
-            chart.__centro = [(caja[0] + caja[2]) / 2, (caja[1] + caja[3]) / 2];
-        } catch (e) { /* si no se pudo leer, queda el layout de fuerzas */ }
+    // Copia de los nodos base con la posicion actual de cada uno (para que al cambiar el
+    // estilo -filtro- la fisica siga desde donde estaban y no se rearme el grafo).
+    function conPosicion(chart) {
+        var data = chart.getModel().getSeriesByIndex(0).getData();
+        return chart.__base.map(function (n, i) {
+            var c = Object.assign({}, n);
+            var l = data.getItemLayout(i);
+            if (l && !isNaN(l[0]) && !isNaN(l[1])) { c.x = l[0]; c.y = l[1]; }
+            return c;
+        });
     }
 
     function cajaDe(nodos) {
@@ -226,13 +188,14 @@
     // Devuelve { coinciden, relacionadas }.
     function filtrar(id, coinciden) {
         var chart = charts.get(id);
-        if (!chart || !chart.__fijos) { return { coinciden: 0, relacionadas: 0 }; }
+        if (!chart || !chart.__base) { return { coinciden: 0, relacionadas: 0 }; }
         desmarcar(chart);
-        var fijos = chart.__fijos, aristas = chart.__aristas;
+        var fijos = conPosicion(chart), aristas = chart.__aristas;
         if (!coinciden || coinciden.length === 0) {
             chart.__filtro = null;
-            chart.setOption({ series: [{ data: fijos, links: aristas, emphasis: emphasisNormal(chart.__primario) }] });
-            if (chart.__centro) { chart.setOption({ series: [{ center: chart.__centro, zoom: 1 }] }); }
+            // Sin filtro vuelve la fisica (desde donde estaban los nodos).
+            chart.setOption({ series: [{ layout: 'force', data: fijos, links: aristas, emphasis: emphasisNormal(chart.__primario) }] });
+            encuadrar(id);
             return { coinciden: 0, relacionadas: 0 };
         }
 
@@ -285,6 +248,8 @@
         chart.__filtro = { coinciden: m, visibles: visibles };
         chart.setOption({
             series: [{
+                // Con filtro los nodos se quedan quietos donde estan: asi se navega sin que salten.
+                layout: 'none',
                 data: datos,
                 links: enlaces,
                 // Pasar el puntero solo agranda la nota: no cambia lo resaltado por la busqueda.
@@ -294,8 +259,8 @@
 
         // Encuadra lo que quedo visible.
         var vis = datos.filter(function (d) { return visibles.has(d.id); });
-        if (vis.length && chart.__caja) {
-            var caja = cajaDe(vis), total = chart.__caja;
+        if (vis.length && vis[0].x !== undefined) {
+            var caja = cajaDe(vis), total = cajaDe(datos);
             var ancho = Math.max(caja[2] - caja[0], 1), alto = Math.max(caja[3] - caja[1], 1);
             var zoom = Math.min((total[2] - total[0]) / ancho, (total[3] - total[1]) / alto) * 0.85;
             zoom = Math.max(1, Math.min(zoom, 4));
@@ -327,18 +292,18 @@
         var chart = charts.get(id);
         if (!chart) { return; }
         desmarcar(chart);
-        if (chart.__centro) { chart.setOption({ series: [{ center: chart.__centro, zoom: 1 }] }); }
+        var actuales = conPosicion(chart).filter(function (n) { return n.x !== undefined; });
+        if (!actuales.length) { return; }
+        var caja = cajaDe(actuales);
+        chart.setOption({ series: [{ center: [(caja[0] + caja[2]) / 2, (caja[1] + caja[3]) / 2], zoom: 1 }] });
     }
+
+    // Vacia una caja de texto (el servidor no la reescribe para no pisar lo que se teclea).
+    function vaciar(el) { if (el) { el.value = ''; } }
 
     function liberar(id) {
         var chart = charts.get(id);
         if (!chart) { return; }
-        if (chart.__tilt) {
-            var el = chart.getDom();
-            el.removeEventListener('mousemove', chart.__tilt.mover);
-            el.removeEventListener('mouseleave', chart.__tilt.salir);
-            el.style.transform = 'none';
-        }
         if (chart.__ro) { chart.__ro.disconnect(); }
         chart.dispose();
         charts.delete(id);
@@ -350,5 +315,5 @@
         if (e) { e.scrollTop = e.scrollHeight; }
     }
 
-    window.cerebroGrafo = { render: render, liberar: liberar, bajar: bajar, enfocar: enfocar, encuadrar: encuadrar, filtrar: filtrar };
+    window.cerebroGrafo = { render: render, liberar: liberar, bajar: bajar, enfocar: enfocar, encuadrar: encuadrar, filtrar: filtrar, vaciar: vaciar };
 })();

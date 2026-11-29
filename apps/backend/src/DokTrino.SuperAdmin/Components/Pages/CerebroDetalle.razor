@@ -88,8 +88,9 @@ else
             <div class="cbv-grafo-barra">
                 <div class="cbv-buscar">
                     <span class="cbv-buscar-ic" aria-hidden="true">&#128269;</span>
-                    <input class="cb-in" placeholder="Buscar en las notas (titulo o contenido)..." @bind="_buscarGrafo" @bind:event="oninput"
-                           @bind:after="ProgramarFiltro" @onkeydown="TeclaBuscarGrafo" @onfocus="() => _sugOcultas = false" />
+                    @* Sin @bind a proposito: el servidor nunca reescribe lo que el usuario esta tecleando. *@
+                    <input @ref="_inputBuscar" class="cb-in" placeholder="Buscar en las notas (titulo o contenido)..." autocomplete="off"
+                           @oninput="EscribirFiltro" @onkeydown="TeclaBuscarGrafo" @onfocus="() => _sugOcultas = false" />
                     @if (!string.IsNullOrEmpty(_buscarGrafo))
                     {
                         <button type="button" class="cbv-buscar-x" title="Quitar el filtro" @onclick="LimpiarFiltro">&#10005;</button>
@@ -398,8 +399,7 @@ else
                  font-weight:700; padding:3px 9px; margin-right:4px; cursor:pointer; }
     .cbv-sug-a:hover { border-color:var(--primary); }
     .cbv-grafo { flex:1; min-height:300px; border-radius:0 0 12px 12px;
-                 background:radial-gradient(ellipse at 50% 42%, #ffffff 0%, #f7f9fd 55%, #eef2f9 100%); }
-    .cbv-grafo-wrap { overflow:hidden; }
+                 background:radial-gradient(ellipse at 50% 42%, #ffffff 0%, #f8fafd 60%, #f1f4fa 100%); }
 </style>
 
 @code {
@@ -659,6 +659,14 @@ else
         return t;
     }
 
+    private ElementReference _inputBuscar;
+
+    private async Task EscribirFiltro(ChangeEventArgs e)
+    {
+        _buscarGrafo = e.Value?.ToString() ?? "";
+        await ProgramarFiltro();
+    }
+
     // Espera a que el usuario deje de escribir (250 ms) antes de filtrar.
     private async Task ProgramarFiltro()
     {
@@ -712,7 +720,11 @@ else
         _coinciden = new();
         _enTitulo = new(StringComparer.Ordinal);
         _filtroResumen = null;
-        try { await JS.InvokeAsync<ResultadoFiltro>("cerebroGrafo.filtrar", GrafoId, Array.Empty<string>()); }
+        try
+        {
+            await JS.InvokeVoidAsync("cerebroGrafo.vaciar", _inputBuscar);
+            await JS.InvokeAsync<ResultadoFiltro>("cerebroGrafo.filtrar", GrafoId, Array.Empty<string>());
+        }
         catch (JSException) { }
     }
 
