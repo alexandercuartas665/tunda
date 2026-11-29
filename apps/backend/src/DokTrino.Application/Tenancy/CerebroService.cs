@@ -23,8 +23,8 @@ public sealed record CerebroTarjetaDto(
 public sealed record NotaResumenDto(Guid Id, string Titulo, string TituloClave, DateTimeOffset Actualizado, string? Carpeta = null);
 
 /// <summary>Nodo del grafo: una nota (o un enlace a una nota que aun no existe: Fantasma).</summary>
-/// <summary>Grupo: carpeta de primer nivel de la nota (colorea el grafo); null = raiz o fantasma.</summary>
-public sealed record NodoGrafoDto(string Id, string Titulo, int Grado, bool Fantasma, string? Grupo = null);
+/// <summary>Grupo: carpeta de primer nivel de la nota; Color: color elegido para el nodo (#RRGGBB) o null.</summary>
+public sealed record NodoGrafoDto(string Id, string Titulo, int Grado, bool Fantasma, string? Grupo = null, string? Color = null);
 
 /// <summary>Arista del grafo: Origen enlaza a Destino (claves de titulo).</summary>
 public sealed record AristaGrafoDto(string Origen, string Destino);
@@ -87,6 +87,12 @@ public interface ICerebroService
 
     /// <summary>Grafo de notas del cerebro (vista tipo Obsidian): nodos = notas, aristas = [[enlaces]].</summary>
     Task<GrafoCerebroDto> GrafoAsync(Guid cerebroId, CancellationToken ct = default);
+
+    /// <summary>
+    /// Color del nodo de una nota en el grafo (#RRGGBB; null = quitar). Lo ven todos los miembros;
+    /// solo Owner/Admin lo cambia. Es solo presentacion: se permite tambien en cerebros de la plataforma.
+    /// </summary>
+    Task ColorearNotaAsync(Guid cerebroId, string tituloClave, string? color, CancellationToken ct = default);
 
     /// <summary>Titulo y contenido normalizados de cada nota activa (para el buscador del grafo).</summary>
     Task<IReadOnlyList<TextoBusquedaDto>> TextosBusquedaAsync(Guid cerebroId, CancellationToken ct = default);
@@ -573,7 +579,7 @@ public sealed partial class CerebroService : ICerebroService
         // Solo se lee el titulo y los enlaces de cada nota; el filtro global de tenant ya acota.
         var notas = await _db.NotasCerebro.AsNoTracking()
             .Where(x => x.CerebroId == cerebroId && !x.Archivada)
-            .Select(x => new { x.Titulo, x.TituloClave, x.Contenido, x.Carpeta })
+            .Select(x => new { x.Titulo, x.TituloClave, x.Contenido, x.Carpeta, x.Color })
             .ToListAsync(ct);
 
         var existentes = notas.ToDictionary(n => n.TituloClave, n => n.Titulo, StringComparer.Ordinal);
@@ -603,10 +609,23 @@ public sealed partial class CerebroService : ICerebroService
 
         var nodos = notas
             .Select(n => new NodoGrafoDto(n.TituloClave, n.Titulo, grado.GetValueOrDefault(n.TituloClave), false,
-                string.IsNullOrWhiteSpace(n.Carpeta) ? null : n.Carpeta.Split('/')[0]))
+                string.IsNullOrWhiteSpace(n.Carpeta) ? null : n.Carpeta.Split('/')[0], n.Color))
             .Concat(fantasmas.Select(f => new NodoGrafoDto(f.Key, f.Value, grado.GetValueOrDefault(f.Key), true)))
             .ToList();
         return new GrafoCerebroDto(nodos, aristas.Select(a => new AristaGrafoDto(a.Item1, a.Item2)).ToList());
+    }
+
+    public async Task ColorearNotaAsync(Guid cerebroId, string tituloClave, string? color, CancellationToken ct = default)
+    {
+        await ExigirAdminAsync(ct);
+        var col = string.IsNullOrWhiteSpace(color) ? null : color.Trim().ToLowerInvariant();
+        if (col is not null && !ColorValido().IsMatch(col)) { throw new InvalidOperationException("El color debe ser #RRGGBB."); }
+        var clave = ClaveTitulo(tituloClave);
+        var n = await _db.NotasCerebro.FirstOrDefaultAsync(x => x.CerebroId == cerebroId && x.TituloClave == clave && !x.Archivada, ct)
+                ?? throw new InvalidOperationException("La nota no existe (solo se colorean notas creadas).");
+        if (n.Color == col) { return; }
+        n.Color = col;
+        await _db.SaveChangesAsync(ct);
     }
 
     public async Task<IReadOnlyList<TextoBusquedaDto>> TextosBusquedaAsync(Guid cerebroId, CancellationToken ct = default)
@@ -831,7 +850,7 @@ public sealed partial class CerebroService : ICerebroService
             _db.NotasCerebro.Add(new NotaCerebro
             {
                 TenantId = TenantId, CerebroId = copia.Id,
-                Titulo = n.Titulo, TituloClave = n.TituloClave, Contenido = n.Contenido, Carpeta = n.Carpeta, ActualizadoPorNombre = autor
+                Titulo = n.Titulo, TituloClave = n.TituloClave, Contenido = n.Contenido, Carpeta = n.Carpeta, Color = n.Color, ActualizadoPorNombre = autor
             });
         }
         await _db.SaveChangesAsync(ct);

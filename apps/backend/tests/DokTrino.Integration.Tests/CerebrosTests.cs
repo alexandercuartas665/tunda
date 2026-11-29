@@ -256,6 +256,31 @@ public sealed class CerebrosTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Color_de_las_notas_persiste_y_solo_el_admin_lo_cambia()
+    {
+        await using var ctx = CreateContext(_tenant, _admin);
+        var svc = Svc(ctx, _tenant, _admin);
+        var c = await svc.CrearAsync("Colores", null, null);
+        await svc.GuardarNotaAsync(c.Id, null, "Uno", "Ver [[Dos]] y [[Fantasma]]");
+        await svc.GuardarNotaAsync(c.Id, null, "Dos", "dos");
+
+        await svc.ColorearNotaAsync(c.Id, "uno", "#F8C4D4");
+        Assert.Equal("#f8c4d4", (await svc.GrafoAsync(c.Id)).Nodos.Single(n => n.Titulo == "Uno").Color);
+
+        // Validaciones: color invalido, nota inexistente (fantasma) y asesor sin permiso.
+        await Assert.ThrowsAsync<InvalidOperationException>(() => svc.ColorearNotaAsync(c.Id, "dos", "rojo"));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => svc.ColorearNotaAsync(c.Id, "fantasma", "#a9d3f5"));
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            Svc(CreateContext(_tenant, _asesor), _tenant, _asesor).ColorearNotaAsync(c.Id, "dos", "#a9d3f5"));
+
+        // La copia conserva el color; quitarlo deja null.
+        var copia = await svc.DuplicarAsync(c.Id);
+        Assert.Equal("#f8c4d4", (await svc.GrafoAsync(copia.Id)).Nodos.Single(n => n.Titulo == "Uno").Color);
+        await svc.ColorearNotaAsync(c.Id, "uno", null);
+        Assert.Null((await svc.GrafoAsync(c.Id)).Nodos.Single(n => n.Titulo == "Uno").Color);
+    }
+
+    [Fact]
     public async Task Slug_unico_categoria_archivada_y_cerebro_archivado()
     {
         await using var ctx = CreateContext(_tenant, _admin);

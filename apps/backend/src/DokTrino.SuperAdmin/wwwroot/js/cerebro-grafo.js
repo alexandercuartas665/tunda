@@ -7,6 +7,8 @@
 // filtrar() deja el grafo en modo busqueda: coincidencias en un color, sus vecinas en otro y el
 // resto atras, apagado y sin reaccionar al puntero; mientras hay filtro los nodos quedan quietos.
 // enfocar() centra un nodo.
+// Clic derecho sobre un nodo: menu para abrirlo, ver sus relacionadas, fijarlo (se queda quieto
+// mientras el resto flota) o cambiarle el color (se guarda en el servidor via dotnet.ColorNotaGrafo).
 (function () {
     var cargando = null;
     var charts = new Map();
@@ -22,6 +24,31 @@
     var BORDE_RELACION = '#3f97df';
     var COLOR_APAGADO = '#ebe8df';
     var COLOR_LINEA = '#d6dbe6';
+
+    // Colores pastel que se pueden asignar a una nota (relleno, borde).
+    var COLORES_NOTA = [
+        { n: 'Cielo', c: '#a9d3f5', b: '#6fb1e8' },
+        { n: 'Menta', c: '#b8e6cf', b: '#6cc49a' },
+        { n: 'Lila', c: '#d6c8f5', b: '#9f86e0' },
+        { n: 'Rosa', c: '#f8c4d4', b: '#e48aa8' },
+        { n: 'Durazno', c: '#fbd3b5', b: '#ec9a62' },
+        { n: 'Dorado', c: '#f6cf7e', b: '#d9a23c' },
+        { n: 'Salvia', c: '#cfe0c0', b: '#94b57a' },
+        { n: 'Gris', c: '#dcdfe6', b: '#a2a9b8' }
+    ];
+    var BORDE_FIJO = '#2f3a52';
+
+    var CSS_MENU = '.cg-menu{position:absolute;z-index:30;min-width:210px;max-width:280px;background:#fff;border:1px solid #e6e9f2;'
+        + 'border-radius:12px;box-shadow:0 12px 32px rgba(20,30,60,.18);padding:6px;font-size:12.5px;line-height:1.35;color:#2a2f3d;user-select:none}'
+        + '.cg-menu-t{font-weight:800;padding:6px 9px 7px;border-bottom:1px solid #eef1f6;margin-bottom:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'
+        + '.cg-menu-i{display:flex;align-items:center;gap:8px;width:100%;border:0;background:transparent;text-align:left;padding:7px 9px;'
+        + 'border-radius:8px;cursor:pointer;font:inherit;color:inherit}'
+        + '.cg-menu-i:hover{background:#f1f5fc}'
+        + '.cg-menu-ic{width:18px;text-align:center;opacity:.8}'
+        + '.cg-menu-s{font-size:10.5px;font-weight:800;letter-spacing:.05em;text-transform:uppercase;color:#8a93ad;padding:8px 9px 4px}'
+        + '.cg-menu-col{display:flex;flex-wrap:wrap;gap:6px;padding:2px 9px 6px}'
+        + '.cg-sw{width:22px;height:22px;border-radius:50%;cursor:pointer;border:2px solid #fff;box-shadow:0 0 0 1px #d9dee8}'
+        + '.cg-sw:hover{transform:scale(1.12)}.cg-sw.on{box-shadow:0 0 0 2px #2f3a52}';
 
     function cargarEcharts() {
         if (window.echarts) { return Promise.resolve(); }
@@ -78,7 +105,16 @@
                 var ro = new ResizeObserver(function () { chart.resize(); });
                 ro.observe(el);
                 chart.__ro = ro;
+                el.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+                if (getComputedStyle(el).position === 'static') { el.style.position = 'relative'; }
             }
+            chart.__id = id;
+            chart.__dotnet = dotnet;
+            chart.__puedeColorear = !!opts.puedeColorear;
+            chart.__colores = {};
+            data.nodos.forEach(function (n) { if (n.color) { chart.__colores[n.id] = n.color; } });
+            chart.__fijados = chart.__fijados || {};
+            cerrarMenu(chart);
             var primario = colorPrimario();
             var foco = opts.foco || null;
             var muchos = data.nodos.length > 80;
@@ -139,6 +175,10 @@
             }, true);
             chart.__base = nodos;
             chart.__aristas = aristas;
+            // Colores elegidos para las notas (vienen del servidor).
+            if (Object.keys(chart.__colores).length) {
+                chart.setOption({ series: [{ data: nodos.map(function (n) { return personal(chart, Object.assign({}, n)); }) }] });
+            }
             chart.__ids = nodos.map(function (n) { return n.id; });
             chart.__primario = primario;
             chart.__marcado = -1;
@@ -155,6 +195,17 @@
             if (chart.__clicFondo) { chart.getZr().off('click', chart.__clicFondo); }
             chart.__clicFondo = function (e) { if (!e.target) { desmarcar(chart); } };
             chart.getZr().on('click', chart.__clicFondo);
+            chart.off('contextmenu');
+            chart.on('contextmenu', function (p) {
+                if (p.event && p.event.event) { p.event.event.preventDefault(); }
+                if (p.dataType !== 'node') { return; }
+                if (chart.__filtro && !chart.__filtro.visibles.has(p.data.id)) { return; }
+                mostrarMenu(chart, p.data, p.event.offsetX, p.event.offsetY);
+            });
+            if (chart.__cerrarMenu) { chart.getZr().off('mousedown', chart.__cerrarMenu); chart.getZr().off('mousewheel', chart.__cerrarMenu); }
+            chart.__cerrarMenu = function () { cerrarMenu(chart); };
+            chart.getZr().on('mousedown', chart.__cerrarMenu);
+            chart.getZr().on('mousewheel', chart.__cerrarMenu);
             return true;
         });
     }
@@ -167,8 +218,117 @@
             var c = Object.assign({}, n);
             var l = data.getItemLayout(i);
             if (l && !isNaN(l[0]) && !isNaN(l[1])) { c.x = l[0]; c.y = l[1]; }
-            return c;
+            return personal(chart, c);
         });
+    }
+
+    // Aplica lo que eligio el usuario sobre la nota: color propio y "fijada" (quieta).
+    function personal(chart, c) {
+        var col = chart.__colores[c.id];
+        if (col && !c.fantasma) {
+            var p = paletaDe(col);
+            c.itemStyle = estiloEsfera(p.c, p.b);
+        }
+        if (chart.__fijados[c.id]) {
+            c.fixed = true;
+            c.itemStyle = Object.assign({}, c.itemStyle || {}, { borderColor: BORDE_FIJO, borderWidth: 2.5 });
+        } else {
+            c.fixed = false;
+        }
+        return c;
+    }
+
+    // Color de la paleta (o uno libre: borde algo mas oscuro con transparencia).
+    function paletaDe(col) {
+        var p = COLORES_NOTA.filter(function (x) { return x.c === col; })[0];
+        return p || { c: col, b: col };
+    }
+
+    function guardarColor(chart, nodoId, color) {
+        if (chart.__dotnet) { chart.__dotnet.invokeMethodAsync('ColorNotaGrafo', nodoId, color); }
+    }
+
+    // Vuelve a pintar los nodos sin mover el encuadre (respeta el filtro activo).
+    function refrescar(chart) {
+        if (chart.__filtro) {
+            filtrar(chart.__id, Array.from(chart.__filtro.coinciden), true, chart.__filtro.conservarColor);
+        } else {
+            chart.setOption({ series: [{ data: conPosicion(chart) }] });
+        }
+    }
+
+    function estilosMenu() {
+        if (document.getElementById('cg-menu-css')) { return; }
+        var st = document.createElement('style');
+        st.id = 'cg-menu-css';
+        st.textContent = CSS_MENU;
+        document.head.appendChild(st);
+    }
+
+    function cerrarMenu(chart) {
+        if (chart.__menu) { chart.__menu.remove(); chart.__menu = null; }
+        if (chart.__menuEsc) { document.removeEventListener('keydown', chart.__menuEsc); chart.__menuEsc = null; }
+    }
+
+    function mostrarMenu(chart, nodo, x, y) {
+        cerrarMenu(chart);
+        estilosMenu();
+        var el = chart.getDom();
+        var fijado = !!chart.__fijados[nodo.id];
+        var colorActual = chart.__colores[nodo.id] || null;
+        var m = document.createElement('div');
+        m.className = 'cg-menu';
+        var html = '<div class="cg-menu-t" title="' + escapar(nodo.name) + '">' + escapar(nodo.name) + '</div>';
+        if (!nodo.fantasma) {
+            html += '<button type="button" class="cg-menu-i" data-a="abrir"><span class="cg-menu-ic">&#128196;</span>Abrir nota</button>';
+        }
+        html += '<button type="button" class="cg-menu-i" data-a="rel"><span class="cg-menu-ic">&#128279;</span>Ver relacionadas (' + nodo.value + ')</button>'
+            + '<button type="button" class="cg-menu-i" data-a="fijar"><span class="cg-menu-ic">&#128204;</span>'
+            + (fijado ? 'Soltar (vuelve a flotar)' : 'Fijar aqui (se queda quieta)') + '</button>';
+        if (!nodo.fantasma && chart.__puedeColorear) {
+            html += '<div class="cg-menu-s">Color</div><div class="cg-menu-col">';
+            COLORES_NOTA.forEach(function (p) {
+                html += '<span class="cg-sw' + (colorActual === p.c ? ' on' : '') + '" data-c="' + p.c + '" title="' + p.n + '" style="background:' + p.c + '"></span>';
+            });
+            html += '</div>';
+            if (colorActual) { html += '<button type="button" class="cg-menu-i" data-a="sincolor"><span class="cg-menu-ic">&#10005;</span>Quitar color</button>'; }
+        }
+        m.innerHTML = html;
+        el.appendChild(m);
+        // Que no se salga del lienzo.
+        var w = m.offsetWidth, h = m.offsetHeight;
+        m.style.left = Math.max(6, Math.min(x + 6, el.clientWidth - w - 6)) + 'px';
+        m.style.top = Math.max(6, Math.min(y + 6, el.clientHeight - h - 6)) + 'px';
+        m.addEventListener('mousedown', function (e) { e.stopPropagation(); });
+        m.addEventListener('wheel', function (e) { e.stopPropagation(); });
+        m.addEventListener('contextmenu', function (e) { e.preventDefault(); e.stopPropagation(); });
+        m.addEventListener('click', function (e) {
+            var t = e.target.closest('[data-a],[data-c]');
+            if (!t) { return; }
+            var a = t.getAttribute('data-a');
+            var c = t.getAttribute('data-c');
+            cerrarMenu(chart);
+            if (a === 'abrir' && chart.__dotnet) {
+                chart.__dotnet.invokeMethodAsync('AbrirNodoGrafo', nodo.id, !!nodo.fantasma);
+            } else if (a === 'rel') {
+                var r = filtrar(chart.__id, [nodo.id]);
+                if (chart.__dotnet) { chart.__dotnet.invokeMethodAsync('RelacionadasGrafo', nodo.name, r.coinciden, r.relacionadas); }
+            } else if (a === 'fijar') {
+                if (fijado) { delete chart.__fijados[nodo.id]; } else { chart.__fijados[nodo.id] = true; }
+                refrescar(chart);
+            } else if (a === 'sincolor') {
+                delete chart.__colores[nodo.id];
+                refrescar(chart);
+                guardarColor(chart, nodo.id, null);
+            } else if (c) {
+                chart.__colores[nodo.id] = c;
+                refrescar(chart);
+                guardarColor(chart, nodo.id, c);
+            }
+        });
+        chart.__menuEsc = function (e) { if (e.key === 'Escape') { cerrarMenu(chart); } };
+        document.addEventListener('keydown', chart.__menuEsc);
+        chart.__menu = m;
     }
 
     function cajaDe(nodos) {
@@ -186,7 +346,7 @@
 
     // Modo busqueda. coinciden: ids de las notas que contienen el texto. Vacio = quitar filtro.
     // Devuelve { coinciden, relacionadas }.
-    function filtrar(id, coinciden) {
+    function filtrar(id, coinciden, sinZoom, conservarColor) {
         var chart = charts.get(id);
         if (!chart || !chart.__base) { return { coinciden: 0, relacionadas: 0 }; }
         desmarcar(chart);
@@ -195,7 +355,7 @@
             chart.__filtro = null;
             // Sin filtro vuelve la fisica (desde donde estaban los nodos).
             chart.setOption({ series: [{ layout: 'force', data: fijos, links: aristas, emphasis: emphasisNormal(chart.__primario) }] });
-            encuadrar(id);
+            if (!sinZoom) { encuadrar(id); }
             return { coinciden: 0, relacionadas: 0 };
         }
 
@@ -213,8 +373,9 @@
             if (m.has(n.id)) {
                 c.__marca = 'coincide';
                 c.symbolSize = Math.max(n.symbolSize, 16) + 4;
-                c.itemStyle = estiloEsfera(COLOR_COINCIDE, BORDE_COINCIDE, { borderWidth: 2, opacity: 1, shadowBlur: 12, shadowOffsetY: 5, shadowColor: 'rgba(150, 100, 20, 0.35)' });
-                c.label = { show: true, fontWeight: 'bold', color: '#4a3a12' };
+                var pc = conservarColor && chart.__colores[n.id] ? paletaDe(chart.__colores[n.id]) : { c: COLOR_COINCIDE, b: BORDE_COINCIDE };
+                c.itemStyle = estiloEsfera(pc.c, pc.b, { borderWidth: 2, opacity: 1, shadowBlur: 12, shadowOffsetY: 5, shadowColor: 'rgba(60, 60, 60, 0.3)' });
+                c.label = { show: true, fontWeight: 'bold', color: '#2a2f3d' };
                 c.z = 3;
             } else if (r.has(n.id)) {
                 c.__marca = 'relacion';
@@ -245,7 +406,11 @@
             }
             return e;
         });
-        chart.__filtro = { coinciden: m, visibles: visibles };
+        // Las notas fijadas conservan su borde oscuro tambien con filtro.
+        datos.forEach(function (c) {
+            if (chart.__fijados[c.id] && c.__marca) { c.itemStyle = Object.assign({}, c.itemStyle, { borderColor: BORDE_FIJO, borderWidth: 2.5 }); }
+        });
+        chart.__filtro = { coinciden: m, visibles: visibles, conservarColor: !!conservarColor };
         chart.setOption({
             series: [{
                 // Con filtro los nodos se quedan quietos donde estan: asi se navega sin que salten.
@@ -259,7 +424,7 @@
 
         // Encuadra lo que quedo visible.
         var vis = datos.filter(function (d) { return visibles.has(d.id); });
-        if (vis.length && vis[0].x !== undefined) {
+        if (!sinZoom && vis.length && vis[0].x !== undefined) {
             var caja = cajaDe(vis), total = cajaDe(datos);
             var ancho = Math.max(caja[2] - caja[0], 1), alto = Math.max(caja[3] - caja[1], 1);
             var zoom = Math.min((total[2] - total[0]) / ancho, (total[3] - total[1]) / alto) * 0.85;
@@ -304,6 +469,7 @@
     function liberar(id) {
         var chart = charts.get(id);
         if (!chart) { return; }
+        cerrarMenu(chart);
         if (chart.__ro) { chart.__ro.disconnect(); }
         chart.dispose();
         charts.delete(id);

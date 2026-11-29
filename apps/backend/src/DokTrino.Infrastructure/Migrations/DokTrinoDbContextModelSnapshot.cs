@@ -4107,6 +4107,11 @@ namespace DokTrino.Infrastructure.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("cerebro_id");
 
+                    b.Property<string>("Color")
+                        .HasMaxLength(9)
+                        .HasColumnType("character varying(9)")
+                        .HasColumnName("color");
+
                     b.Property<string>("Contenido")
                         .IsRequired()
                         .HasColumnType("text")

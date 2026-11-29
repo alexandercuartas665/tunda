@@ -89,6 +89,9 @@ public class NotaCerebro : TenantEntity
     /// </summary>
     public string? Carpeta { get; set; }
 
+    /// <summary>Color del nodo en el grafo (#RRGGBB), elegido por el administrador. Null = el de siempre.</summary>
+    public string? Color { get; set; }
+
     public string? ActualizadoPorNombre { get; set; }
 
     public bool Archivada { get; set; }
