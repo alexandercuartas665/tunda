@@ -7,6 +7,7 @@
 @inject IAiAgentService Agentes
 @inject IAgenteCerebrosService AgenteCerebros
 @inject IAiInferenceService Inferencia
+@inject IConversacionAgenteService Conversaciones
 @inject ICerebroService Cerebros
 @inject IJSRuntime JS
 
@@ -208,6 +209,26 @@ else
                     </div>
                 </div>
                 @{ var chat = Chat(a.Agent.Id); }
+                <div class="agc-convs">
+                    <select class="form-select form-select-sm agc-convs-sel" title="Tus conversaciones con este agente (solo tu las ves)"
+                            value="@(chat.ConversacionId?.ToString() ?? "")" disabled="@chat.Ocupado"
+                            @onchange="e => AbrirConversacion(a.Agent.Id, e.Value?.ToString())">
+                        <option value="">@(chat.ConversacionId is null ? "Conversacion nueva" : "+ Nueva conversacion")</option>
+                        @foreach (var cv in chat.Lista)
+                        {
+                            <option value="@cv.Id">@cv.Titulo &middot; @cv.Actualizada.ToLocalTime().ToString("dd MMM HH:mm")</option>
+                        }
+                    </select>
+                    <button class="btn btn-outline-secondary btn-sm" title="Empezar una conversacion nueva" disabled="@(chat.Ocupado || chat.ConversacionId is null)"
+                            @onclick="() => NuevaConversacion(a.Agent.Id)">&#43; Nueva</button>
+                    @if (chat.ConversacionId is Guid cvId && chat.Mensajes.Count > 0)
+                    {
+                        <a class="btn btn-outline-primary btn-sm" href="/api/doktrino/conversaciones/@cvId/pdf" target="_blank" rel="noopener"
+                           title="Descargar esta conversacion en PDF">&#11015; PDF</a>
+                        <button class="btn btn-outline-secondary btn-sm" title="Archivar (deja de aparecer en tu lista)" disabled="@chat.Ocupado"
+                                @onclick="() => ArchivarConversacion(a.Agent.Id)">&#128465;</button>
+                    }
+                </div>
                 <div class="agc-chat">
                     <div class="agc-msgs" id="agc-msgs-@a.Agent.Id.ToString("N")">
                         @if (chat.Mensajes.Count == 0)
@@ -273,7 +294,6 @@ else
                         <textarea rows="2" placeholder="Escribe tu pregunta... (Ctrl+Enter envia)" @bind="chat.Texto" @bind:event="oninput"
                                   @onkeydown="e => TeclaChat(e, a.Agent.Id)" disabled="@chat.Ocupado"></textarea>
                         <div class="agc-in-acc">
-                            @if (chat.Mensajes.Count > 0) { <button class="btn btn-outline-secondary btn-sm" @onclick="() => chat.Limpiar()" disabled="@chat.Ocupado">Limpiar</button> }
                             <button class="btn btn-primary btn-sm" @onclick="() => EnviarChat(a.Agent.Id)" disabled="@(chat.Ocupado || string.IsNullOrWhiteSpace(chat.Texto))">Enviar</button>
                         </div>
                     </div>
@@ -369,6 +389,9 @@ else
     .agc-vacio { font-size:12px; color:#9aa3bd; font-style:italic; }
 
     /* Chat con el agente */
+    .agc-convs { display:flex; gap:6px; align-items:center; margin-bottom:6px; flex-wrap:wrap; }
+    .agc-convs-sel { flex:1 1 220px; min-width:0; font-size:12.5px; }
+    .agc-convs .btn { white-space:nowrap; }
     .agc-chat { border:1px solid #e6e9f2; border-radius:12px; overflow:hidden; background:#f8f9fc; }
     .agc-msgs { max-height:360px; min-height:90px; overflow:auto; padding:12px; display:flex; flex-direction:column; gap:8px; }
     .agc-msg { max-width:88%; padding:8px 12px; border-radius:12px; font-size:13px; line-height:1.55; white-space:pre-wrap; overflow-wrap:anywhere; }
@@ -579,7 +602,9 @@ else
         public string Texto { get; set; } = "";
         public bool Ocupado { get; set; }
         public string? Error { get; set; }
-        public void Limpiar() { Mensajes.Clear(); Error = null; }
+        /// <summary>Conversacion abierta (persistida); null = una nueva que aun no se guarda.</summary>
+        public Guid? ConversacionId { get; set; }
+        public List<ConversacionResumenDto> Lista { get; set; } = new();
     }
 
     private ChatAgente Chat(Guid agentId)
@@ -599,6 +624,49 @@ else
         var modos = new Dictionary<Guid, string>();
         foreach (var a in _agentes) { modos[a.Agent.Id] = await AgenteCerebros.ModoAsync(a.Agent.Id); }
         _modos = modos;
+        foreach (var a in _agentes)
+        {
+            var chat = Chat(a.Agent.Id);
+            chat.Lista = (await Conversaciones.ListarAsync(a.Agent.Id)).ToList();
+            if (chat.ConversacionId is null && chat.Lista.Count > 0) { await CargarConversacion(chat, chat.Lista[0].Id); }
+        }
+    }
+
+    private async Task CargarConversacion(ChatAgente chat, Guid id)
+    {
+        var c = await Conversaciones.ObtenerAsync(id);
+        chat.Mensajes.Clear();
+        chat.Error = null;
+        if (c is null) { chat.ConversacionId = null; return; }
+        chat.ConversacionId = c.Id;
+        chat.Mensajes.AddRange(c.Mensajes.Select(m => new MensajeChat(m.Rol, m.Texto, m.Fuentes)));
+    }
+
+    private async Task AbrirConversacion(Guid agentId, string? valor)
+    {
+        var chat = Chat(agentId);
+        if (Guid.TryParse(valor, out var id)) { await CargarConversacion(chat, id); }
+        else { chat.ConversacionId = null; chat.Mensajes.Clear(); chat.Error = null; }
+        StateHasChanged();
+        await BajarChat(agentId);
+    }
+
+    private Task NuevaConversacion(Guid agentId) => AbrirConversacion(agentId, null);
+
+    private async Task ArchivarConversacion(Guid agentId)
+    {
+        var chat = Chat(agentId);
+        if (chat.ConversacionId is not Guid id) { return; }
+        if (!await JS.InvokeAsync<bool>("confirm", "Archivar esta conversacion? Dejara de aparecer en tu lista.")) { return; }
+        try
+        {
+            await Conversaciones.ArchivarAsync(id);
+            chat.Lista = (await Conversaciones.ListarAsync(agentId)).ToList();
+            chat.ConversacionId = null;
+            chat.Mensajes.Clear();
+            _ok = "Conversacion archivada.";
+        }
+        catch (InvalidOperationException ex) { chat.Error = ex.Message; }
     }
 
     private async Task AlternarCerebro(Guid agentId, CerebroDeAgenteDto c)
@@ -630,11 +698,12 @@ else
         await BajarChat(agentId);
         try
         {
-            // Se mandan los ultimos 20 turnos: suficiente contexto sin crecer sin limite.
-            var turnos = chat.Mensajes.TakeLast(20).Select(m => new AiChatTurn(m.Role, m.Text)).ToList();
-            var res = await Inferencia.ConversarAsync(agentId, turnos);
-            if (res.Ok && !string.IsNullOrWhiteSpace(res.Text)) { chat.Mensajes.Add(new MensajeChat("model", res.Text!, res.Fuentes)); }
+            // El servicio guarda la pregunta y la respuesta, y arma el contexto (ultimos 20 turnos).
+            var res = await Conversaciones.EnviarAsync(agentId, chat.ConversacionId, texto);
+            if (res.ConversacionId != Guid.Empty) { chat.ConversacionId = res.ConversacionId; }
+            if (res.Ok && res.Respuesta is not null) { chat.Mensajes.Add(new MensajeChat("model", res.Respuesta.Texto, res.Respuesta.Fuentes)); }
             else { chat.Error = res.Error ?? "El agente no respondio; intenta de nuevo."; }
+            chat.Lista = (await Conversaciones.ListarAsync(agentId)).ToList();
             await CargarConsumo();
         }
         catch (Exception ex) { chat.Error = "No se pudo hablar con el agente: " + ex.Message; }

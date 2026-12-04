@@ -118,6 +118,8 @@ public class DokTrinoDbContext : DbContext, IApplicationDbContext, IDataProtecti
     public DbSet<Cerebro> Cerebros => Set<Cerebro>();
     public DbSet<CategoriaCerebro> CategoriasCerebro => Set<CategoriaCerebro>();
     public DbSet<NotaCerebro> NotasCerebro => Set<NotaCerebro>();
+    public DbSet<ConversacionAgente> ConversacionesAgente => Set<ConversacionAgente>();
+    public DbSet<MensajeConversacion> MensajesConversacion => Set<MensajeConversacion>();
     public DbSet<CerebroPlantilla> CerebrosPlantilla => Set<CerebroPlantilla>();
     public DbSet<NotaCerebroPlantilla> NotasCerebroPlantilla => Set<NotaCerebroPlantilla>();
     public DbSet<TrazaCatalogo> TrazasCatalogo => Set<TrazaCatalogo>();
@@ -1118,6 +1120,21 @@ public class DokTrinoDbContext : DbContext, IApplicationDbContext, IDataProtecti
             b.Property(x => x.Carpeta).HasMaxLength(400);
             b.HasOne(x => x.Plantilla).WithMany(p => p.Notas).HasForeignKey(x => x.PlantillaId).OnDelete(DeleteBehavior.Cascade);
             b.HasIndex(x => new { x.PlantillaId, x.TituloClave }).IsUnique();
+        });
+
+        modelBuilder.Entity<ConversacionAgente>(b =>
+        {
+            b.Property(x => x.Titulo).HasMaxLength(200).IsRequired();
+            b.HasIndex(x => new { x.TenantId, x.UsuarioId, x.AgentId });
+        });
+
+        modelBuilder.Entity<MensajeConversacion>(b =>
+        {
+            b.Property(x => x.Rol).HasMaxLength(10).IsRequired();
+            b.Property(x => x.Texto).HasColumnType("text").IsRequired();
+            b.Property(x => x.FuentesJson).HasColumnType("text");
+            b.HasOne(x => x.Conversacion).WithMany(c => c.Mensajes).HasForeignKey(x => x.ConversacionId).OnDelete(DeleteBehavior.Cascade);
+            b.HasIndex(x => new { x.ConversacionId, x.Orden });
         });
 
         modelBuilder.Entity<NotaCerebro>(b =>

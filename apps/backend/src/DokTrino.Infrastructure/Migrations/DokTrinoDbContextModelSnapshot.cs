@@ -1914,6 +1914,64 @@ namespace DokTrino.Infrastructure.Migrations
                     b.ToTable("configuraciones_curso_cliente", (string)null);
                 });
 
+            modelBuilder.Entity("DokTrino.Domain.Entities.ConversacionAgente", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<Guid>("AgentId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("agent_id");
+
+                    b.Property<bool>("Archivada")
+                        .HasColumnType("boolean")
+                        .HasColumnName("archivada");
+
+                    b.Property<DateTimeOffset?>("ArchivadaEn")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("archivada_en");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<Guid?>("CreatedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("created_by");
+
+                    b.Property<Guid>("TenantId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("tenant_id");
+
+                    b.Property<string>("Titulo")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)")
+                        .HasColumnName("titulo");
+
+                    b.Property<DateTimeOffset?>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.Property<Guid?>("UpdatedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("updated_by");
+
+                    b.Property<Guid>("UsuarioId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("usuario_id");
+
+                    b.HasKey("Id")
+                        .HasName("pk_conversaciones_agente");
+
+                    b.HasIndex("TenantId", "UsuarioId", "AgentId")
+                        .HasDatabaseName("ix_conversaciones_agente_tenant_id_usuario_id_agent_id");
+
+                    b.ToTable("conversaciones_agente", (string)null);
+                });
+
             modelBuilder.Entity("DokTrino.Domain.Entities.Conversation", b =>
                 {
                     b.Property<Guid>("Id")
@@ -3740,6 +3798,65 @@ namespace DokTrino.Infrastructure.Migrations
                         .HasDatabaseName("ix_lead_notes_tenant_id_lead_id");
 
                     b.ToTable("lead_notes", (string)null);
+                });
+
+            modelBuilder.Entity("DokTrino.Domain.Entities.MensajeConversacion", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<Guid>("ConversacionId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("conversacion_id");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<Guid?>("CreatedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("created_by");
+
+                    b.Property<string>("FuentesJson")
+                        .HasColumnType("text")
+                        .HasColumnName("fuentes_json");
+
+                    b.Property<int>("Orden")
+                        .HasColumnType("integer")
+                        .HasColumnName("orden");
+
+                    b.Property<string>("Rol")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)")
+                        .HasColumnName("rol");
+
+                    b.Property<Guid>("TenantId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("tenant_id");
+
+                    b.Property<string>("Texto")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("texto");
+
+                    b.Property<DateTimeOffset?>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.Property<Guid?>("UpdatedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("updated_by");
+
+                    b.HasKey("Id")
+                        .HasName("pk_mensajes_conversacion");
+
+                    b.HasIndex("ConversacionId", "Orden")
+                        .HasDatabaseName("ix_mensajes_conversacion_conversacion_id_orden");
+
+                    b.ToTable("mensajes_conversacion", (string)null);
                 });
 
             modelBuilder.Entity("DokTrino.Domain.Entities.Message", b =>
@@ -8682,6 +8799,18 @@ namespace DokTrino.Infrastructure.Migrations
                     b.Navigation("Lead");
                 });
 
+            modelBuilder.Entity("DokTrino.Domain.Entities.MensajeConversacion", b =>
+                {
+                    b.HasOne("DokTrino.Domain.Entities.ConversacionAgente", "Conversacion")
+                        .WithMany("Mensajes")
+                        .HasForeignKey("ConversacionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("fk_mensajes_conversacion_conversaciones_agente_conversacion_id");
+
+                    b.Navigation("Conversacion");
+                });
+
             modelBuilder.Entity("DokTrino.Domain.Entities.Message", b =>
                 {
                     b.HasOne("DokTrino.Domain.Entities.Conversation", "Conversation")
@@ -9208,6 +9337,11 @@ namespace DokTrino.Infrastructure.Migrations
             modelBuilder.Entity("DokTrino.Domain.Entities.CerebroPlantilla", b =>
                 {
                     b.Navigation("Notas");
+                });
+
+            modelBuilder.Entity("DokTrino.Domain.Entities.ConversacionAgente", b =>
+                {
+                    b.Navigation("Mensajes");
                 });
 
             modelBuilder.Entity("DokTrino.Domain.Entities.CuestionarioCapacitacion", b =>

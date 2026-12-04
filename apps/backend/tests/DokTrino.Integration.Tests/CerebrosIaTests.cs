@@ -329,6 +329,83 @@ public sealed class CerebrosIaTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Conversaciones_persisten_son_privadas_y_se_exportan_a_pdf()
+    {
+        Guid agente;
+        await using (var ctx = Contexto(_tenant, _admin))
+        {
+            var a = new AiAgent { TenantId = _tenant, Name = "Asesor TRD", Provider = AiProvider.Claude, SystemPrompt = "Ayuda." };
+            ctx.AiAgents.Add(a);
+            await ctx.SaveChangesAsync();
+            agente = a.Id;
+        }
+
+        var cliente = new ClienteIaFalso();
+        Guid conv;
+        await using (var ctx = Contexto(_tenant, _admin))
+        {
+            var svc = new ConversacionAgenteService(ctx, new ContextoPrueba(_tenant, _admin), Inferencia(ctx, cliente), TimeProvider.System);
+            var r1 = await svc.EnviarAsync(agente, null, "  Cuanto tiempo   se conservan los contratos de la entidad?  ");
+            Assert.True(r1.Ok, r1.Error);
+            conv = r1.ConversacionId;
+            var r2 = await svc.EnviarAsync(agente, conv, "Y las actas?");
+            Assert.True(r2.Ok, r2.Error);
+            Assert.Equal(conv, r2.ConversacionId);
+            // El modelo recibe el historial de la conversacion (3 turnos: pregunta, respuesta, pregunta).
+            Assert.Equal(3, cliente.UltimosTurnos);
+        }
+
+        // Persistente: un contexto nuevo (otra sesion) ve la misma conversacion completa.
+        await using (var ctx = Contexto(_tenant, _admin))
+        {
+            var svc = new ConversacionAgenteService(ctx, new ContextoPrueba(_tenant, _admin), Inferencia(ctx, cliente), TimeProvider.System);
+            var lista = await svc.ListarAsync(agente);
+            Assert.Single(lista);
+            Assert.Equal("Cuanto tiempo se conservan los contratos de la entidad?", lista[0].Titulo);
+            Assert.Equal(4, lista[0].Mensajes);
+            var c = (await svc.ObtenerAsync(conv))!;
+            Assert.Equal(["user", "model", "user", "model"], c.Mensajes.Select(m => m.Rol).ToArray());
+            Assert.Equal("Asesor TRD", c.AgenteNombre);
+
+            QuestPDF.Settings.License = QuestPDF.Infrastructure.LicenseType.Community; // en la app lo fija AddInfrastructure
+            var pdf = new DokTrino.Infrastructure.Pdf.QuestPdfConversacionRenderer().Render(c with
+            {
+                Mensajes = [.. c.Mensajes, new MensajeConversacionDto("model",
+                    string.Join((char)10, "## Resumen", "- **Contratos**: 20 anios", "| Serie | Plazo |", "|---|---|", "| Actas | 10 |"),
+                    [new FuenteNotaDto("normativa", "Normativa", "Tabla de plazos", true, false)], DateTimeOffset.UtcNow)]
+            }, "Entidad");
+            Assert.True(pdf.Length > 1000);
+            Assert.Equal("%PDF", System.Text.Encoding.ASCII.GetString(pdf, 0, 4));
+        }
+
+        // Privada: otro usuario de la misma entidad no la lista, no la abre ni escribe en ella.
+        await using (var ctx = Contexto(_tenant, _asesor))
+        {
+            var svc = new ConversacionAgenteService(ctx, new ContextoPrueba(_tenant, _asesor), Inferencia(ctx, cliente), TimeProvider.System);
+            Assert.Empty(await svc.ListarAsync(agente));
+            Assert.Null(await svc.ObtenerAsync(conv));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => svc.EnviarAsync(agente, conv, "hola"));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => svc.ArchivarAsync(conv));
+        }
+        // Otra entidad tampoco.
+        await using (var ctx = Contexto(_otro, _admin))
+        {
+            var svc = new ConversacionAgenteService(ctx, new ContextoPrueba(_otro, _admin), Inferencia(ctx, cliente), TimeProvider.System);
+            Assert.Null(await svc.ObtenerAsync(conv));
+        }
+
+        // Archivar la oculta de la lista.
+        await using (var ctx = Contexto(_tenant, _admin))
+        {
+            var svc = new ConversacionAgenteService(ctx, new ContextoPrueba(_tenant, _admin), Inferencia(ctx, cliente), TimeProvider.System);
+            await svc.RenombrarAsync(conv, "Plazos de contratos");
+            Assert.Equal("Plazos de contratos", (await svc.ListarAsync(agente))[0].Titulo);
+            await svc.ArchivarAsync(conv);
+            Assert.Empty(await svc.ListarAsync(agente));
+        }
+    }
+
+    [Fact]
     public async Task Sin_cerebros_de_referencia_el_procedimiento_no_usa_herramientas()
     {
         var respuestaId = await CrearRespuestaAsync();
@@ -523,6 +600,7 @@ public sealed class CerebrosIaTests : IAsyncLifetime
         public string[] HerramientasOfrecidas { get; private set; } = [];
         public List<string> ResultadosHerramienta { get; } = new();
         public int LlamadasSinHerramientas { get; private set; }
+        public int UltimosTurnos { get; private set; }
         public List<AiProvider> Proveedores { get; } = new();
         public List<string> Modelos { get; } = new();
 
@@ -531,6 +609,7 @@ public sealed class CerebrosIaTests : IAsyncLifetime
         {
             Proveedores.Add(provider);
             Modelos.Add(model);
+            UltimosTurnos = turns.Count;
             LlamadasSinHerramientas++;
             return Task.FromResult(new AiChatResult(true, "<PROCEDIMIENTO>Texto sin consulta.</PROCEDIMIENTO>", null, 10, 5));
         }

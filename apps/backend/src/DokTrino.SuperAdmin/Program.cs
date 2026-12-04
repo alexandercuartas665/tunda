@@ -839,6 +839,26 @@ app.MapGet("/api/doktrino/indicadores/pdf", async (
     return Results.File(pdf, "application/pdf", $"indicadores-{stamp}.pdf");
 }).RequireAuthorization();
 
+// PDF de una conversacion con un agente de IA: solo la descarga quien la inicio (lo valida el servicio).
+app.MapGet("/api/doktrino/conversaciones/{id:guid}/pdf", async (
+    Guid id,
+    DokTrino.Application.Tenancy.IConversacionAgenteService svc,
+    DokTrino.Application.Common.IConversacionPdfRenderer renderer,
+    DokTrino.Application.Common.IApplicationDbContext db,
+    DokTrino.Application.Common.ITenantContext tenant,
+    CancellationToken ct) =>
+{
+    var conv = await svc.ObtenerAsync(id, ct);
+    if (conv is null) { return Results.NotFound(); }
+    var entidad = await db.Tenants.AsNoTracking().Where(t => t.Id == tenant.TenantId).Select(t => t.Name).FirstOrDefaultAsync(ct);
+    var pdf = renderer.Render(conv, entidad);
+    var nombre = new string(conv.Titulo.Select(ch => char.IsLetterOrDigit(ch) && ch < 128 ? char.ToLowerInvariant(ch) : '-').ToArray());
+    nombre = System.Text.RegularExpressions.Regex.Replace(nombre, "-+", "-").Trim('-');
+    if (nombre.Length > 50) { nombre = nombre[..50].Trim('-'); }
+    var stamp = conv.Actualizada.ToLocalTime().ToString("yyyyMMdd-HHmm");
+    return Results.File(pdf, "application/pdf", $"conversacion-{(nombre.Length == 0 ? "agente" : nombre)}-{stamp}.pdf");
+}).RequireAuthorization();
+
 app.MapGet("/api/public/bi/{token}", async (
     string token,
     HttpRequest request,

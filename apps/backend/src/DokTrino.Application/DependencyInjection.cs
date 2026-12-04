@@ -75,6 +75,7 @@ public static class DependencyInjection
         services.AddScoped<Tenancy.ITrdAdminService, Tenancy.TrdAdminService>();
         services.AddScoped<Tenancy.ICerebroService, Tenancy.CerebroService>();
         services.AddScoped<Tenancy.IAgenteCerebrosService, Tenancy.AgenteCerebrosService>();
+        services.AddScoped<Tenancy.IConversacionAgenteService, Tenancy.ConversacionAgenteService>();
         services.AddScoped<Admin.ICerebroPlantillaService, Admin.CerebroPlantillaService>();
         services.AddScoped<Admin.ICerebroPlantillaPublicador, Admin.CerebroPlantillaPublicador>();
         services.AddScoped<Tenancy.ITrdClienteService, Tenancy.TrdClienteService>();

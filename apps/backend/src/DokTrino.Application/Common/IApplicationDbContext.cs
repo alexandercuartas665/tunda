@@ -85,6 +85,8 @@ public interface IApplicationDbContext
     DbSet<Cerebro> Cerebros { get; }
     DbSet<CategoriaCerebro> CategoriasCerebro { get; }
     DbSet<NotaCerebro> NotasCerebro { get; }
+    DbSet<ConversacionAgente> ConversacionesAgente { get; }
+    DbSet<MensajeConversacion> MensajesConversacion { get; }
     DbSet<CerebroPlantilla> CerebrosPlantilla { get; }
     DbSet<NotaCerebroPlantilla> NotasCerebroPlantilla { get; }
     DbSet<TrazaCatalogo> TrazasCatalogo { get; }
